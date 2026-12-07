@@ -1,4 +1,4 @@
-gigachat==0.2.3
+gigachat==0.2.4
 python-dotenv==1.2.4
 pydantic>=2.8,<3
 sentence-transformers==3.4.1
