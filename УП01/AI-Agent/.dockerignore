@@ -1,5 +1,6 @@
-.venv/
+.venv*
 venv/
+.cache/
 .env
 .env.*
 !.env.example
@@ -8,5 +9,7 @@ __pycache__/
 *.pyc
 *.log
 chat_history.txt
+knowledge_base.db*
 *.pem
 *.key
+.DS_Store

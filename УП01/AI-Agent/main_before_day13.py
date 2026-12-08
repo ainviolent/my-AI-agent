@@ -1,26 +1,8 @@
 import logging
-import os
-from dotenv import load_dotenv
-from gigachat import GigaChat
-from pydantic import BaseModel, Field
-from gigachat.models import Chat, Messages
-from config import ROOT, setup_logging, log_error
+
+from config import ROOT, log_error, make_client, setup_logging
 from prompts import SYSTEM_PROMPT
-from retrieval import Search
-
-load_dotenv(ROOT / ".env")
-key = os.getenv("GIGACHAT_CREDENTIALS")
-scope = os.getenv("GIGACHAT_SCOPE")
-
-EMPTY = 'Введите вопрос о Python.'
-NOT_FOUND = 'В базе знаний нет подходящего ответа. Уточните вопрос о Python.'
-
-
-class LessonAnswer(BaseModel):
-    topic: str = Field(description='Тема вопроса по Python')
-    explanation: str = Field(description='Короткое объяснение по материалам или один уточняющий вопрос')
-    example: str = Field(description='Короткий пример кода. Если нужно уточнение, верни пустую строку')
-    exercise: str = Field(description='Одно задание без решения. Если нужно уточнение, верни пустую строку')
+from tools import InvalidToolArguments, run_agent
 
 
 def missing_code(question, history):
@@ -58,12 +40,11 @@ def main():
     setup_logging()
     logging.info("Запуск программы")
     try:
-        search = Search()
         with (ROOT / "chat_history.txt").open("a", encoding="utf-8") as file:
             file.write("Новый запуск\n\n")
     except Exception as error:
         log_error(error)
-        print("Не удалось подготовить поиск или открыть файл истории.")
+        print("Не удалось открыть файл истории.")
         return
 
     system_message = {"role": "system", "content": SYSTEM_PROMPT}
@@ -107,67 +88,25 @@ def main():
             print("Пришли свой фрагмент кода и текст ошибки, если он есть.")
             continue
 
-        search_question = question
-        if len(messages) > 1:
-            for word in ["это", "этот", "второ", "подробнее"]:
-                if word in question.lower():
-                    search_question = messages[-2]["content"] + "\n" + question
-                    break
-
         try:
-            results = search.find(search_question)
-            if not results:
-                print(NOT_FOUND)
-                logging.warning("Подходящий контекст не найден")
-                continue
-
-            context = ""
-            sources = []
-            for result in results:
-                context += "\nИсточник: " + result["source"] + "\n" + result["text"] + "\n"
-                if result["source"] not in sources:
-                    sources.append(result["source"])
-
-            instructions = SYSTEM_PROMPT + "\n\nМатериалы учебного справочника:\n" + context
-            request_messages = [Messages(role="system", content=instructions)]
-            for message in messages[1:]:
-                request_messages.append(Messages(role=message["role"], content=message["content"]))
-            request_messages.append(Messages(role="user", content=question))
-
-            logging.info("Контекст найден, запрос отправляется")
-            if not key:
-                raise ValueError("Не задан GIGACHAT_CREDENTIALS в .env")
-            certificate = os.getenv("GIGACHAT_CA_BUNDLE_FILE")
-            if not certificate:
-                certificate = str(ROOT / "certs" / "russian_trusted_root_ca_pem.crt")
-            with GigaChat(
-                credentials=key,
-                scope=scope,
-                model=os.getenv("GIGACHAT_MODEL", "GigaChat-2"),
-                ca_bundle_file=certificate,
-                timeout=60
-            ) as client:
-                completion, parsed = client.chat_parse(
-                    Chat(messages=request_messages),
-                    response_format=LessonAnswer,
-                    strict=True
-                )
-            if not parsed.explanation.strip():
-                raise ValueError("Пустой ответ API")
-
-            answer = "Тема: " + parsed.topic + "\n" + parsed.explanation
-            if parsed.example.strip():
-                answer += "\n\nПример:\n" + parsed.example
-            if parsed.exercise.strip():
-                answer += "\n\nЗадание:\n" + parsed.exercise
-            answer += "\n\nИсточники найденных материалов: " + ", ".join(sources)
+            with make_client() as client:
+                tool, answer, sources = run_agent(client, question)
+        except InvalidToolArguments as error:
+            logging.warning("Некорректные аргументы инструмента")
+            print(error)
+            continue
         except Exception as error:
             log_error(error)
             print("Не удалось получить ответ. Проверьте ключ, доступ к API и подключение.")
             continue
 
-        print("Ответ:")
+        print("Инструмент:", tool)
         print(answer)
+        if sources:
+            print("Найденные источники:", ", ".join(sources))
+        if tool == "search" and not sources:
+            logging.info("В базе нет подходящих фрагментов")
+            continue
         messages.append({"role": "user", "content": question})
         messages.append({"role": "assistant", "content": answer})
         success_count += 1
@@ -182,7 +121,7 @@ def main():
         except Exception as error:
             log_error(error)
             print("Не удалось сохранить этот диалог в файл.")
-        logging.info("Ответ получен и выведен")
+        logging.info("Успех: %s", tool)
 
 
 if __name__ == "__main__":
